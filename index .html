@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="fa">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Custom Web Browser</title>
+<style>
+body{margin:0;font-family:sans-serif;background:#f1f1f1;}
+.top-labels{display:flex;justify-content:space-between;align-items:center;padding:5px 10px;background:#fff;box-shadow:0 2px 4px rgba(0,0,0,0.1);gap:10px;flex-wrap:wrap;}
+.top-labels span{cursor:pointer;color:#4285f4;font-size:14px;}
+#progressContainer{width:100%;height:2px;background:#ccc;}
+#progressBar{width:0%;height:100%;background:#4caf50;transition: width 0.2s;}
+.url-bar{display:flex;padding:5px 10px;background:#fff;align-items:center;gap:5px;box-shadow:0 2px 4px rgba(0,0,0,0.05);}
+#urlInput{flex:1;padding:8px 12px;border-radius:25px;border:1px solid #ccc;outline:none;font-size:14px;}
+#goButton{width:40px;height:40px;min-width:40px;min-height:40px;border-radius:50%;background:#4285f4;color:white;border:none;cursor:pointer;font-weight:bold;}
+iframe{width:100vw;height:calc(100vh - 100px);border:none;}
+#recentModal{display:none;position:fixed;top:10%;left:5%;width:90%;max-height:80%;background:#fff;box-shadow:0 4px 8px rgba(0,0,0,0.2);padding:10px;overflow-y:auto;z-index:1000;border-radius:10px;}
+#recentModal h3{margin-top:0;}
+#recentList li{margin-bottom:5px;padding:3px 5px;border-bottom:1px solid #eee;display:flex;justify-content:space-between;}
+#recentList li span{font-size:12px;color:#555;}
+#closeRecent{cursor:pointer;color:#f44336;float:right;font-weight:bold;}
+@media (max-width:500px){.top-labels span{font-size:12px;}#urlInput{font-size:13px;padding:6px 10px;}#goButton{width:35px;height:35px;min-width:35px;min-height:35px;font-size:14px;}}
+</style>
+</head>
+<body>
+
+<div class="top-labels">
+    <span id="backLabel">Back</span>
+    <span id="refreshLabel">Refresh</span>
+    <span id="downloadLabel">Download</span>
+    <span id="recentLabel">Recent</span>
+    <span id="forwardLabel">Forward</span>
+</div>
+
+<div id="progressContainer"><div id="progressBar"></div></div>
+
+<div class="url-bar">
+    <input id="urlInput" placeholder="Enter URL" onkeydown="if(event.key==='Enter'){loadPage();}">
+    <button id="goButton">Go</button>
+</div>
+
+<iframe id="browser" src="about:blank"></iframe>
+
+<div id="recentModal">
+    <span id="closeRecent">✖</span>
+    <h3>Recent Sites</h3>
+    <ul id="recentList"></ul>
+</div>
+
+<script>
+const browserFrame=document.getElementById("browser");
+const urlInput=document.getElementById("urlInput");
+const progressBar=document.getElementById("progressBar");
+const PROXY_URL="https://your-render-app.onrender.com/api/route";
+
+let historyStack=[];
+let forwardStack=[];
+let recentAddresses=[];
+
+function u8ToBase64(u8){let b=''; u8.forEach(v=>b+=String.fromCharCode(v)); return btoa(b);}
+function base64ToU8(b64){const bin=atob(b64); const arr=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) arr[i]=bin.charCodeAt(i); return arr;}
+
+async function deriveKey(url){const enc=new TextEncoder(); const data=enc.encode(url); const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',data)); return hash.slice(0,16);}
+
+async function encryptAES(text,key){const enc=new TextEncoder(); const data=enc.encode(text); const iv=crypto.getRandomValues(new Uint8Array(12)); const cryptoKey=await crypto.subtle.importKey('raw',key,'AES-GCM',false,['encrypt']); const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},cryptoKey,data); const combined=new Uint8Array(iv.length+cipher.byteLength); combined.set(iv,0); combined.set(new Uint8Array(cipher),iv.length); return btoa(String.fromCharCode(...combined));}
+
+async function decryptAES(b64,key){const combined=base64ToU8(b64); const iv=combined.slice(0,12); const encData=combined.slice(12); const cryptoKey=await crypto.subtle.importKey('raw',key,'AES-GCM',false,['decrypt']); const decrypted=await crypto.subtle.decrypt({name:'AES-GCM',iv},cryptoKey,encData); return new TextDecoder().decode(decrypted);}
+
+async function loadPage(url=null){
+    let targetUrl=url||urlInput.value.trim();
+    if(!targetUrl) return;
+    if(!targetUrl.startsWith("http")) targetUrl="https://"+targetUrl;
+
+    if(historyStack.length===0||historyStack[historyStack.length-1]!==targetUrl){
+        historyStack.push(targetUrl);
+        forwardStack=[];
+    }
+    const now=new Date();
+    recentAddresses.push({url:targetUrl,time:now.toLocaleTimeString(),date:now.toLocaleDateString()});
+    progressBar.style.width="0%";
+
+    try{
+        let width=0;
+        const interval=setInterval(()=>{if(width<90){width+=5;progressBar.style.width=width+"%";}},50);
+
+        const key=await deriveKey(targetUrl);
+        const payload=JSON.stringify({realUrl:targetUrl});
+        const encrypted=await encryptAES(payload,key);
+
+        const resp=await fetch(PROXY_URL,{
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({url:targetUrl,data:encrypted})
+        });
+
+        clearInterval(interval);
+        progressBar.style.width="100%";
+
+        const j=await resp.json();
+        if(j.error) throw new Error(j.error);
+        const decrypted=await decryptAES(j.data,key);
+        browserFrame.srcdoc=decrypted;
+        setTimeout(()=>{progressBar.style.width="0%";},500);
+
+    }catch(e){
+        progressBar.style.width="0%";
+        browserFrame.srcdoc=`<pre style="color:red">Error: ${e}</pre>`;
+    }
+}
+
+document.getElementById("backLabel").onclick=()=>{if(historyStack.length>1){let last=historyStack.pop(); forwardStack.push(last); browserFrame.src=historyStack[historyStack.length-1];}};
+document.getElementById("forwardLabel").onclick=()=>{if(forwardStack.length>0){let next=forwardStack.pop(); browserFrame.src=next; historyStack.push(next);}};
+document.getElementById("downloadLabel").onclick=()=>{loadPage();};
+document.getElementById("refreshLabel").onclick=()=>{if(historyStack.length>0) browserFrame.src=historyStack[historyStack.length-1];};
+document.getElementById("goButton").onclick=()=>{loadPage();};
+
+const recentModal=document.getElementById("recentModal");
+const recentLabel=document.getElementById("recentLabel");
+const recentList=document.getElementById("recentList");
+const closeRecent=document.getElementById("closeRecent");
+recentLabel.onclick=()=>{
+    recentList.innerHTML="";
+    recentAddresses.slice().reverse().forEach((item,index)=>{
+        const li=document.createElement("li");
+        li.innerHTML=`${index+1}. ${item.url} <span>${item.date} ${item.time}</span>`;
+        recentList.appendChild(li);
+    });
+    recentModal.style.display="block";
+};
+closeRecent.onclick=()=>{recentModal.style.display="none";};
+</script>
+
+</body>
+</html>
